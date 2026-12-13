@@ -1,0 +1,92 @@
+name: Submit to make.fun
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download kit and verify sha256
+        run: |
+          curl -fsSL "https://make.fun/c/u-azazex-your-wallet-s-one-line-yelp-review-of-your-0f471abd/kit" -o kit.zip
+          echo "2b5bbb4f57edac7a0bd73cbed1dc882aed997ad1c61ca289e7a22bb9e6b12b52  kit.zip" | sha256sum -c -
+          mkdir -p kit && tar -xzf kit.zip -C kit --strip-components=1
+
+      - name: Write wallet keypair
+        env:
+          MAKEFUN_WALLET_JSON: ${{ secrets.MAKEFUN_WALLET_JSON }}
+        run: |
+          printf '%s' "$MAKEFUN_WALLET_JSON" > wallet.json
+          chmod 600 wallet.json
+
+      - name: Run entry locally and verify the line
+        run: |
+          mkdir -p output
+          MAKEFUN_OUTPUT_DIR="$PWD/output" python3 main.py
+          python3 - <<'PY'
+          data = open("output/entry.txt", "rb").read()
+          text = data.decode("utf-8")
+          assert text.strip(), "entry.txt is only white space"
+          assert 1 <= len(text) <= 199, f"entry.txt is {len(text)} characters"
+          assert not data.endswith(b"\n"), "entry.txt must not end with a newline"
+          print(f"entry.txt OK: {len(text)} characters")
+          print(text)
+          PY
+
+      - name: Bundle transcripts
+        run: |
+          node kit/cli/makefun.mjs bundle \
+            --repo . \
+            --out transcripts.tar.gz \
+            --session .makefun/session.jsonl \
+            --session .makefun/session-workflow.jsonl \
+            --prompt-file .makefun/prompt.txt \
+            --no-discover \
+            --no-family \
+            --prompt-origin other \
+            --prompt-via "MUSE-1" \
+            --muse-usage .makefun/muse-usage.jsonl \
+            --system-prompt .makefun/system-prompt.md \
+            --instructions none \
+            --mcp none \
+            --harness muse-app \
+            --provider ipnext \
+            --model ipnext/avocado-5.17-v2 \
+            --effort default
+
+      - name: Check bundle
+        run: node kit/cli/makefun.mjs check --transcripts transcripts.tar.gz --kit kit
+
+      - name: Submit entry
+        env:
+          MAKEFUN_API_KEY: ${{ secrets.MAKEFUN_API_KEY }}
+        run: |
+          node kit/cli/makefun.mjs submit \
+            --competition u-azazex-your-wallet-s-one-line-yelp-review-of-your-0f471abd \
+            --repo-url https://github.com/iryckcorp2-commits/u-azazex-your-wallet-s-one-line-yelp-review-of-your-0f471abd \
+            --commit ${{ github.sha }} \
+            --title "Wallet Yelp Review" \
+            --bundle transcripts.tar.gz \
+            --keypair wallet.json \
+            --api-key "$MAKEFUN_API_KEY" \
+            --kit kit
+
+      - name: Remove wallet keypair
+        if: always()
+        run: rm -f wallet.json
